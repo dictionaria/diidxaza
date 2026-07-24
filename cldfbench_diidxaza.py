@@ -1,3 +1,4 @@
+import mimetypes
 from collections import ChainMap, defaultdict, OrderedDict
 import contextlib
 import pathlib
@@ -48,8 +49,11 @@ def iter_media(media, catalog, checksums):
         comps = m['Download_URL'].unsplit().split('/')
         objid, fname = comps[-2:]
         fname = pathlib.Path(fname)
+        ext = mimetypes.guess_extension(m['Media_Type'])
+        assert ext in {'.mp3', '.jpg'}
         m.update(
             ID=checksums[objid, fname.name],
+            Name=f"{checksums[objid, fname.name]}{ext}",
             Download_URL=f'https://zenodo.org/records/{MEDIA}/files/media_{objid[6]}.zip',
             Path_In_Zip=f'media/{objid[:7]}/{objid}/{fname.name}',
         )
@@ -61,7 +65,7 @@ def iter_media(media, catalog, checksums):
                 d = copy.copy(m)
                 d.update(
                     ID=checksums[objid, derived],
-                    Name=fname.stem + '_' + derived,
+                    Name=f"{checksums[objid, derived]}.jpg",
                     Path_In_Zip=f'media/{objid[:7]}/{objid}/{derived}')
                 yield d
         else:
