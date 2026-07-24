@@ -2,10 +2,12 @@ from collections import ChainMap, defaultdict, OrderedDict
 import contextlib
 import pathlib
 import sqlite3
+import copy
 
 from cldfbench import CLDFSpec, Dataset as BaseDataset
 import rfc3986
 
+MEDIA = '21512760'
 
 ENTRY_MAP = {
     'EntryID': 'ID',
@@ -38,8 +40,37 @@ def split_arrays(row, array_cols):
         for k, v in row.items()}
 
 
+def iter_media(media, catalog, checksums):
+    checksums = {(r['objid'], r['fname']): r['md5'] for r in checksums}
+
+    for m in media:
+        m = dict(m)
+        comps = m['Download_URL'].unsplit().split('/')
+        objid, fname = comps[-2:]
+        fname = pathlib.Path(fname)
+        m.update(
+            ID=checksums[objid, fname.name],
+            Download_URL=f'https://zenodo.org/records/{MEDIA}/files/media_{objid[6]}.zip',
+            Path_In_Zip=f'media/{objid[:7]}/{objid}/{fname.name}',
+        )
+        yield m
+        if fname.suffix == '.mp3':
+            pass  # web.mp3 is the same file as the original mp3
+        elif fname.suffix.lower() == '.jpg':
+            for derived in ['web.jpg', 'thumbnail.jpg']:
+                d = copy.copy(m)
+                d.update(
+                    ID=checksums[objid, derived],
+                    Name=fname.stem + '_' + derived,
+                    Path_In_Zip=f'media/{objid[:7]}/{objid}/{derived}')
+                yield d
+        else:
+            raise ValueError(fname)
+
+
 def add_media_metadata(media_catalog, media_row):
     if (file_metadata := media_catalog.get(media_row['ID'])):
+        objid = file_metadata['objid']
         metadata = {
             'Name': file_metadata['original'],
             'Download_URL': rfc3986.uri.URIReference.from_string(
@@ -107,10 +138,7 @@ class Dataset(BaseDataset):
         language_id = md['language']['isocode']
         glottocode = md['language']['glottocode']
 
-        if (self.etc_dir / 'cdstar.json').exists():
-            media_catalog = self.etc_dir.read_json('cdstar.json')
-        else:
-            media_catalog = {}
+        media_catalog = self.etc_dir.read_json('cdstar.json')
 
         with contextlib.closing(sqlite3.connect(self.raw_dir / 'plantsdb-dictionaria-20190904.sqlite')) as conn:
             cu = conn.cursor()
@@ -188,6 +216,7 @@ class Dataset(BaseDataset):
             }
             for k, v in sorted(media_dict.items())]
         media = [add_media_metadata(media_catalog, row) for row in media]
+        media = list(iter_media(media, media_catalog, self.etc_dir.read_csv('md5sums.csv', dicts=True)))
 
         # cldf schema
 
