@@ -16,7 +16,7 @@
         {
             "rdf:about": "https://github.com/dictionaria/diidxaza",
             "rdf:type": "prov:Entity",
-            "dc:created": "v1.3-1-g3bf8b2c",
+            "dc:created": "v1.3-2-g830b66d",
             "dc:title": "Repository"
         },
         {

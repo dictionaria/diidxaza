@@ -1,6 +1,6 @@
-import mimetypes
 from collections import ChainMap, defaultdict, OrderedDict
 import contextlib
+import mimetypes
 import pathlib
 import sqlite3
 import copy
@@ -303,7 +303,6 @@ class Dataset(BaseDataset):
 
         args.writer.cldf.add_foreign_key(
             'ExampleTable', 'Sense_IDs', 'SenseTable', 'ID')
-
 
         # output
 
