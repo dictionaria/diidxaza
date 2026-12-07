@@ -1,323 +1,119 @@
-from collections import ChainMap, defaultdict, OrderedDict
-import contextlib
-import mimetypes
 import pathlib
 import sqlite3
-import copy
+import itertools
+import contextlib
+import collections
 
-from cldfbench import CLDFSpec, Dataset as BaseDataset
-import rfc3986
+from pydictionaria.dataset import Dataset as BaseDataset
+from pydictionaria.sfm2cldf import Tables
 
-MEDIA = '21512760'
 
-ENTRY_MAP = {
-    'EntryID': 'ID',
-    'POS': 'Part_Of_Speech',
-}
-
-SENSE_MAP = {
-    'SenseID': 'ID',
-    'EntryID': 'Entry_ID',
-    'EngDesc': 'Description',
-    'SpaDesc': 'alt_translation1',
-    'ZapDesc': 'alt_translation2',
-    'SpecimenImagesByTaxa': 'Media_IDs',
-}
-
-EXAMPLE_MAP = {
-    'ExampleID': 'ID',
-    'Senses': 'Sense_IDs',
-    'ZapPDLMAText': 'alt_translation2',
-    'ZapAPText': 'Primary_Text',
-    'SpaText': 'alt_translation1',
-    'EngText': 'Translated_Text',
-    'Audio': 'Media_IDs',
-}
+def multisplit(s, seps):
+    res = [s]
+    for sep in seps:
+        res = list(itertools.chain(*(ss.split(sep) for ss in res)))
+    return [i.strip() for i in res if i and i.strip()]
 
 
 def split_arrays(row, array_cols):
-    return {
-        k: [i.strip() for i in v.split(array_cols[k])] if k in array_cols else v
-        for k, v in row.items()}
+    return {k: multisplit(v, array_cols[k]) if k in array_cols else v for k, v in row.items()}
 
 
-def iter_media(media, catalog, checksums):
-    checksums = {(r['objid'], r['fname']): r['md5'] for r in checksums}
+def iter_select(cu, sql):
+    cu.execute(sql)
+    keys = [x[0] for x in cu.description]
 
-    for m in media:
-        m = dict(m)
-        comps = m['Download_URL'].unsplit().split('/')
-        objid, fname = comps[-2:]
-        fname = pathlib.Path(fname)
-        ext = mimetypes.guess_extension(m['Media_Type'])
-        assert ext in {'.mp3', '.jpg'}
-        m.update(
-            ID=checksums[objid, fname.name],
-            Name=f"{checksums[objid, fname.name]}{ext}",
-            Download_URL=f'https://zenodo.org/records/{MEDIA}/files/media_{objid[6]}.zip',
-            Path_In_Zip=f'media/{objid[:7]}/{objid}/{fname.name}',
-        )
-        yield m
-        if fname.suffix == '.mp3':
-            pass  # web.mp3 is the same file as the original mp3
-        elif fname.suffix.lower() == '.jpg':
-            for derived in ['web.jpg', 'thumbnail.jpg']:
-                d = copy.copy(m)
-                d.update(
-                    ID=checksums[objid, derived],
-                    Name=f"{checksums[objid, derived]}.jpg",
-                    Path_In_Zip=f'media/{objid[:7]}/{objid}/{derived}')
-                yield d
-        else:
-            raise ValueError(fname)
+    for row in cu.fetchall():
+        d = collections.OrderedDict()
+        for k, v in zip(keys, row):
+            if v and v.strip():
+                d[k] = v
+        yield d
 
 
-def add_media_metadata(media_catalog, media_row):
-    if (file_metadata := media_catalog.get(media_row['ID'])):
-        objid = file_metadata['objid']
-        metadata = {
-            'Name': file_metadata['original'],
-            'Download_URL': rfc3986.uri.URIReference.from_string(
-                'https://cdstar.eva.mpg.de/bitstreams/{}/{}'.format(
-                    file_metadata['objid'],
-                    file_metadata['original'])),
-            'Media_Type': file_metadata['mimetype'],
-            'size': file_metadata['size'],
-        }
-        return ChainMap(media_row, metadata)
-    else:
-        return media_row
-
-
-def authors_string(authors):
-    """Return formatted string of all authors."""
-    def is_primary(a):
-        return not isinstance(a, dict) or a.get('primary', True)
-
-    primary = ' and '.join(
-        a['name'] if isinstance(a, dict) else a
-        for a in authors
-        if is_primary(a))
-    secondary = ' and '.join(
-        a['name']
-        for a in authors
-        if not is_primary(a))
-    if primary and secondary:
-        return '{} with {}'.format(primary, secondary)
-    else:
-        return primary or secondary
+def reorder_extra_columns(table, order: list[str]):
+    old = [c.name for c in table.tableSchema.columns]
+    table.tableSchema.columns = sorted(
+        table.tableSchema.columns,
+        key=lambda c: order.index(c.name) + 10 if c.name in order else old.index(c.name))
 
 
 class Dataset(BaseDataset):
     dir = pathlib.Path(__file__).parent
     id = "diidxaza"
 
-    def cldf_specs(self):  # A dataset must declare all CLDF sets it creates.
-        return CLDFSpec(
-            dir=self.cldf_dir,
-            module='Dictionary',
-            metadata_fname='cldf-metadata.json')
-
-    def cmd_download(self, args):
-        """
-        Download files to the raw/ directory. You can use helpers methods of `self.raw_dir`, e.g.
-
-        >>> self.raw_dir.download(url, fname)
-        """
-        pass
-
     def cmd_makecldf(self, args):
-        """
-        Convert the raw data to a CLDF dataset.
-
-        >>> args.writer.objects['LanguageTable'].append(...)
-        """
-
-        # read data
-
-        md = self.etc_dir.read_json('md.json')
-        properties = md.get('properties') or {}
-        language_name = md['language']['name']
-        isocode = md['language']['isocode']
-        language_id = md['language']['isocode']
-        glottocode = md['language']['glottocode']
-
-        media_catalog = self.etc_dir.read_json('cdstar.json')
-
         with contextlib.closing(sqlite3.connect(self.raw_dir / 'plantsdb-dictionaria-20190904.sqlite')) as conn:
             cu = conn.cursor()
-            cu.execute('SELECT * FROM entries;');
-            keys = [x[0] for x in cu.description]
-            entries = [
-                OrderedDict(zip(keys, row))
-                for row in cu.fetchall()]
-            cu.execute('SELECT * FROM senses;');
-            keys = [x[0] for x in cu.description]
-            senses = [
-                OrderedDict(zip(keys, row))
-                for row in cu.fetchall()]
-            cu.execute('SELECT * FROM examples WHERE zapaptext IS NOT NULL;');
-            keys = [x[0] for x in cu.description]
-            examples = [
-                OrderedDict(zip(keys, row))
-                for row in cu.fetchall()]
+            entries = list(iter_select(cu, 'SELECT * FROM entries'))
+            senses = list(iter_select(cu, 'SELECT * FROM senses'))
+            examples = list(iter_select(cu, 'SELECT * FROM examples WHERE zapaptext IS NOT NULL'))
 
         # processing
-
-        entries = [
-            OrderedDict((k, v.strip()) for k, v in row.items() if v and v.strip())
-            for row in entries]
-        senses = [
-            OrderedDict((k, v.strip()) for k, v in row.items() if v and v.strip())
-            for row in senses]
-        examples = [
-            OrderedDict((k, v.strip()) for k, v in row.items() if v and v.strip())
-            for row in examples]
-
-        media_dict = defaultdict(set)
+        img2taxa = collections.defaultdict(set)  # Map img ID to associated taxa.
         for sense in senses:
             if 'AssociatedTaxa' in sense:
                 taxa = sense['AssociatedTaxa'].split(';')
                 images = sense.get('SpecimenImagesByTaxa', '').split(';')
                 assert len(taxa) == len(images)
-                sense['SpecimenImagesByTaxa'] = ','.join(img for img in images if img)
 
                 for taxon, imgs in zip(taxa, images):
                     for img in imgs.split(','):
+                        img = img.strip()
                         if img:
-                            media_dict[img].add(taxon)
+                            img2taxa[img].add(taxon)
 
+        audio2desc = {}
         for ex in examples:
             if 'Audio' in ex:
-                media_dict[ex['Audio']] = ex.get('ZipAPText', '')
+                audio2desc[ex['Audio']] = ex.get('ZapAPText', '')
 
         entries = [
-            {ENTRY_MAP.get(k, k): v for k, v in row.items()}
+            {self.md.properties.entry_map.get(k, k): v for k, v in row.items()}
             for row in entries]
         entries = [split_arrays(row, {'Sources': ';'}) for row in entries]
         for entry in entries:
-            entry['Language_ID'] = language_id
+            entry['Language_ID'] = self.md.language.id
 
         senses = [
-            {SENSE_MAP.get(k, k): v for k, v in row.items()}
-            for row in senses]
-        senses = [split_arrays(row, {'Media_IDs': ','}) for row in senses]
+            {self.md.properties.sense_map.get(k, k): v for k, v in row.items()} for row in senses]
+        senses = [split_arrays(row, {'Media_IDs': ',;'}) for row in senses]
 
         examples = [
-            {EXAMPLE_MAP.get(k, k): v for k, v in row.items()}
+            {self.md.properties.example_map.get(k, k): v for k, v in row.items()}
             for row in examples]
         examples = [
             split_arrays(row, {'Media_IDs': ';', 'Sources': ';', 'Sense_IDs': ';'})
             for row in examples]
         for example in examples:
-            example['Language_ID'] = language_id
+            example['Language_ID'] = self.md.language.id
 
-        media = [
-            {
-                'ID': k,
-                'Description': 'Taxa: {}'.format(', '.join(sorted(v))) if isinstance(v, set) else v,
-                'Language_ID': language_id,
-            }
-            for k, v in sorted(media_dict.items())]
-        media = [add_media_metadata(media_catalog, row) for row in media]
-        media = list(iter_media(media, media_catalog, self.etc_dir.read_csv('md5sums.csv', dicts=True)))
+        media = list(self.media_catalog.iter_media_rows(self.md.language.id))
+        self.media_catalog.add_derived_media_references(senses)
+        assert all(k in {r['ID'] for r in media} for k in img2taxa)
+        for m in media:
+            if m['ID'] in img2taxa:
+                m['Description'] = f"Taxa: {', '.join(img2taxa[m['ID']])}"
+            if m['ID'] in audio2desc:
+                m['Description'] = audio2desc[m['ID']]
+
+        tables = Tables(entries=entries, senses=senses, examples=examples, media=media)
 
         # cldf schema
+        self.make_schema(args.writer.cldf, tables)
+        args.writer.cldf['EntryTable', 'Sources'].separator = ";"
+        args.writer.cldf['ExampleTable', 'Sources'].separator = ";"
+        args.writer.cldf['SenseTable', 'Media_IDs'].titles = 'SpecimenImagesByTaxa'
+        args.writer.cldf['ExampleTable', 'Media_IDs'].titles = 'Audio'
 
-        args.writer.cldf.add_component(
-            'ExampleTable',
-            {
-                'name': 'alt_translation1',
-                'datatype': 'string',
-                'titles': properties['metalanguages']['gxx'],
-            },
-            {
-                'name': 'alt_translation2',
-                'datatype': 'string',
-                'titles': properties['metalanguages']['gxy'],
-            },
-            {
-                'name': 'Sense_IDs',
-                'datatype': 'string',
-                'separator': ' ; ',
-            },
-            {
-                'name': 'Media_IDs',
-                'propertyUrl': 'http://cldf.clld.org/v1.0/terms.rdf#mediaReference',
-                'datatype': 'string',
-                'separator': ' ; ',
-                'titles': 'Audio',
-            },
-            {
-                'name': 'Sources',
-                'datatype': {'base': 'string'},
-                'titles': 'Speaker',
-                'separator': ';',
-            })
-
-        args.writer.cldf.add_component(
-            'MediaTable',
-            'http://cldf.clld.org/v1.0/terms.rdf#languageReference',
-            {'name': 'size', 'datatype': 'integer'})
-
-        args.writer.cldf.add_component('LanguageTable')
-
-        args.writer.cldf.add_columns(
-            'EntryTable',
-            {
-                'name': 'HeadwordPDLMA',
-                'datatype': 'string',
-                'titles': 'PDLMA',
-            },
-            {
-                'name': 'Sources',
-                'datatype': {'base': 'string'},
-                'titles': 'Speaker',
-                'separator': ';',
-            })
-
-        args.writer.cldf.add_columns(
-            'SenseTable',
-            {
-                'name': 'alt_translation1',
-                'datatype': 'string',
-                'titles': properties['metalanguages']['gxx'],
-            },
-            {
-                'name': 'alt_translation2',
-                'datatype': 'string',
-                'titles': properties['metalanguages']['gxy'],
-            },
-            {
-                'name': 'Media_IDs',
-                'propertyUrl': 'http://cldf.clld.org/v1.0/terms.rdf#mediaReference',
-                'datatype': 'string',
-                'titles': 'SpecimenImagesByTaxa',
-                'separator': ',',
-            },
-            {
-                'name': 'AssociatedTaxa',
-                'datatype': 'string',
-                'titles': 'Taxa',
-            })
-
-        args.writer.cldf.add_foreign_key(
-            'ExampleTable', 'Sense_IDs', 'SenseTable', 'ID')
+        reorder_extra_columns(
+            args.writer.cldf['ExampleTable'],
+            ['alt_translation1', 'alt_translation2', 'Sense_IDs', 'Media_IDs', 'Sources'])
+        reorder_extra_columns(
+            args.writer.cldf['SenseTable'],
+            ['alt_translation1', 'alt_translation2', 'Media_IDs', 'AssociatedTaxa'])
 
         # output
-
-        args.writer.cldf.properties['dc:creator'] = authors_string(
-            md.get('authors') or ())
-
-        language = {
-            'ID': language_id,
-            'Name': language_name,
-            'ISO639P3code': isocode,
-            'Glottocode': glottocode,
-        }
-        args.writer.objects['LanguageTable'] = [language]
-
-        args.writer.objects['EntryTable'] = entries
-        args.writer.objects['SenseTable'] = senses
-        args.writer.objects['ExampleTable'] = examples
-        args.writer.objects['MediaTable'] = media
+        self.add_properties(args.writer.cldf)
+        args.writer.objects['LanguageTable'] = [self.md.language_row()]
+        tables.write(args.writer)

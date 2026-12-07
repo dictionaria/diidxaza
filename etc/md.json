@@ -11,19 +11,38 @@
     "properties": {
         "title": "La Ventosa Diidxazá Lexico-Botanical Dictionary",
         "labels": {
-            "SenseTable": {
-                "AssociatedTaxa": "Taxa"
-            },
-            "EntryTable": {
-                "HeadwordPDLMA": "PDLMA",
-                "Sources": "Speaker"
-            }
+            "AssociatedTaxa": "Taxa",
+            "HeadwordPDLMA": "PDLMA",
+            "Sources": "Speaker",
+            "alt_translation1": "Spanish",
+            "alt_translation2": "Diidxazá"
         },
         "metalanguages": {
             "gxx": "Spanish",
             "gxy": "Diidxazá"
         },
         "custom_fields": ["PDLMA"],
-        "second_tab": ["Spanish", "Diidxazá"]
+        "second_tab": ["Spanish", "Diidxazá"],
+        "entry_map": {
+            "EntryID": "ID",
+            "POS": "Part_Of_Speech"
+        },
+        "sense_map": {
+            "SenseID": "ID",
+            "EntryID": "Entry_ID",
+            "EngDesc": "Description",
+            "SpaDesc": "alt_translation1",
+            "ZapDesc": "alt_translation2",
+            "SpecimenImagesByTaxa": "Media_IDs"
+        },
+        "example_map": {
+            "ExampleID": "ID",
+            "Senses": "Sense_IDs",
+            "ZapPDLMAText": "alt_translation2",
+            "ZapAPText": "Primary_Text",
+            "SpaText": "alt_translation1",
+            "EngText": "Translated_Text",
+            "Audio": "Media_IDs"
+        }
     }
 }
